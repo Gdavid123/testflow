@@ -1,0 +1,89 @@
+name: Validate one PR
+on:
+  workflow_call:
+    inputs:
+      pr: {type: number, required: true}
+      sha: {type: string, required: true}
+concurrency:
+  group: quality-pr-${{ inputs.pr }}
+  cancel-in-progress: true
+env:
+  PR: ${{ inputs.pr }}
+  SHA: ${{ inputs.sha }}
+  GH_REPO: Gdavid123/testflow
+jobs:
+  pin:
+    runs-on: ubuntu-latest
+    permissions: {contents: read, pull-requests: read, statuses: write}
+    outputs:
+      baseline: ${{ steps.pin.outputs.baseline }}
+      feature: ${{ steps.pin.outputs.feature }}
+    steps:
+      - id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/Gdavid123/testflow/pulls/$PR --jq .head.sha)" = "$SHA"
+          gh api repos/Gdavid123/testflow/statuses/$SHA -f context=actions/pr-quality -f state=pending -f description='Resolving test revisions' >/dev/null
+          echo "baseline=$(gh api repos/Gdavid123/test/commits/main --jq .sha)" >> "$GITHUB_OUTPUT"
+          feature=$(gh api "repos/Gdavid123/test/pulls?head=Gdavid123:cases/testflow-pr-$PR&base=main" --jq '.[0].head.sha // empty')
+          echo "feature=$feature" >> "$GITHUB_OUTPUT"
+  test:
+    needs: pin
+    if: needs.pin.outputs.feature != '' || inputs.pr == 2 || inputs.pr == 3
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      BASELINE: ${{ needs.pin.outputs.baseline }}
+      FEATURE: ${{ needs.pin.outputs.feature }}
+    steps:
+      - name: Run the pinned suites
+        run: |
+          set -euo pipefail
+          echo "PR $PR project=$SHA baseline=$BASELINE feature=$FEATURE"
+          python - <<'PY'
+          import io, os, pathlib, subprocess, sys, tarfile, urllib.request
+          def files(repo, sha):
+              url = f"https://codeload.github.com/Gdavid123/{repo}/tar.gz/{sha}"
+              with urllib.request.urlopen(url, timeout=30) as response:
+                  archive = tarfile.open(fileobj=io.BytesIO(response.read()), mode="r:gz")
+              return {m.name.split("/",1)[1]:archive.extractfile(m).read() for m in archive if m.isfile() and m.name.endswith(".py")}
+          app = files("testflow", os.environ["SHA"])
+          def run(name, tests):
+              assert tests, "Empty suite: " + name
+              root = pathlib.Path(name)
+              root.mkdir()
+              (root/"orders.py").write_bytes(app["orders.py"])
+              for i, data in enumerate(tests):
+                  (root/f"test_{i}.py").write_bytes(data)
+              cmd = "import unittest,sys;sys.path.insert(0,'.');s=unittest.defaultTestLoader.discover('.');assert s.countTestCases();r=unittest.TextTestRunner(verbosity=2).run(s);sys.exit(not r.wasSuccessful() or bool(r.skipped))"
+              return subprocess.run([sys.executable,"-I","-B","-c",cmd],cwd=root).returncode
+          def select(repo, prefixes):
+              return [v for k,v in repo.items() if k.startswith(prefixes) and pathlib.Path(k).name.startswith("test_")]
+          baseline = files("test",os.environ["BASELINE"])
+          a = run("regression",select(baseline,("regression/","cases/")))
+          feature = os.environ["FEATURE"]
+          tests = select(files("test",feature),("cases/testflow-pr-"+os.environ["PR"]+"/",)) if feature else [app["test_orders.py"]]
+          sys.exit(bool(run("acceptance",tests) or a))
+          PY
+  report:
+    if: always() && !cancelled() && needs.pin.result == 'success' && needs.test.result != 'skipped'
+    needs: [pin, test]
+    runs-on: ubuntu-latest
+    permissions: {contents: read, pull-requests: read, statuses: write}
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE: ${{ needs.pin.outputs.baseline }}
+          FEATURE: ${{ needs.pin.outputs.feature }}
+          RESULT: ${{ needs.test.result }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/Gdavid123/testflow/pulls/$PR --jq .head.sha)" = "$SHA"
+          test "$(gh api repos/Gdavid123/test/commits/main --jq .sha)" = "$BASELINE"
+          test "$(gh api "repos/Gdavid123/test/pulls?head=Gdavid123:cases/testflow-pr-$PR&base=main" --jq '.[0].head.sha // empty')" = "$FEATURE"
+          state=failure
+          if [[ "$RESULT" == success ]]; then state=success; fi
+          gh api repos/Gdavid123/testflow/statuses/$SHA -f context=actions/pr-quality -f state="$state" -f description="PR #$PR tests: $RESULT" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
