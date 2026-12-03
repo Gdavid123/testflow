@@ -16,3 +16,9 @@ class CancellationTests(unittest.TestCase):
         refunds = []
         cancel({"status": "unpaid", "amount": 125}, refunds)
         self.assertEqual(refunds, [])
+
+    def test_two_paid_orders_refund_their_own_amounts(self):
+        refunds = []
+        for amount in (30, 75):
+            cancel({"status": "paid", "amount": amount}, refunds)
+        self.assertEqual(refunds, [30, 75])
