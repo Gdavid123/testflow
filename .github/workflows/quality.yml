@@ -1,0 +1,41 @@
+name: Project quality
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+      contents: read
+    outputs:
+      matrix: ${{ steps.find.outputs.matrix }}
+      count: ${{ steps.find.outputs.count }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          rows=$(gh api --paginate 'repos/Gdavid123/testflow/pulls?base=main&per_page=100' | jq -sc --arg pr "$PR" 'add | map(select($pr=="" or (.number|tostring)==$pr) | {pr:.number,sha:.head.sha})')
+          echo "matrix=$rows" >> "$GITHUB_OUTPUT"
+          echo "count=$(jq length <<<"$rows")" >> "$GITHUB_OUTPUT"
+  prepare:
+    needs: discover
+    if: needs.discover.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.discover.outputs.matrix) }}
+    uses: ./.github/workflows/check-pr.yml
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    with:
+      pr: ${{ matrix.target.pr }}
+      sha: ${{ matrix.target.sha }}
