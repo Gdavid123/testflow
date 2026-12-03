@@ -1,4 +1,5 @@
 def cancel(order, refunds):
-    if order["status"] == "paid":
-        refunds.append(order["amount"])
-        order["status"] = "cancelled"
+    if order["status"] != "paid":
+        return
+    refunds.append(order["amount"])
+    order["status"] = "cancelled"
