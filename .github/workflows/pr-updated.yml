@@ -1,0 +1,11 @@
+name: PR updated
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+permissions: {}
+jobs:
+  signal:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'PR revision received'

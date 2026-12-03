@@ -1,8 +1,8 @@
 name: Project quality
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: ['PR updated']
+    types: [completed]
   push:
     branches: [main]
     paths: ['.github/workflows/quality.yml', '.github/workflows/check-pr.yml']
@@ -21,7 +21,7 @@ jobs:
       - id: find
         env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
+          PR: ${{ github.event.workflow_run.pull_requests[0].number }}
         run: |
           set -euo pipefail
           rows=$(gh api --paginate 'repos/Gdavid123/testflow/pulls?base=main&per_page=100' | jq -sc --arg pr "$PR" 'add | map(select($pr=="" or (.number|tostring)==$pr) | {pr:.number,sha:.head.sha})')
